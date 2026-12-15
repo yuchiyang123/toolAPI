@@ -15,5 +15,6 @@ namespace blog.Entities.Blog
         public Users User { get; set; } = null!;
         public ICollection<PostsChangeRecord> PostsChangeRecords { get; set; } = [];
         public ICollection<PostsTagMapping> PostsTagsMapping { get; set; } = [];
+        public PostsSummary? PostsSummary { get; set; }
     }
 }

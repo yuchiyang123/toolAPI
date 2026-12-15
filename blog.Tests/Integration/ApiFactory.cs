@@ -1,8 +1,10 @@
 ﻿using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using blog.Common.Helper;
 using blog.Entities;
 using blog.Messaging.Consumers;
+using blog.Services;
 using Docker.DotNet;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -35,6 +37,7 @@ public class ApiFactory : WebApplicationFactory<Program>
 
     public Mock<IChannel> Channel { get; } = new();
     public Mock<IConnection> RabbitConnection { get; } = new();
+    public FakeOllama Ollama { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -216,6 +219,8 @@ public class ApiFactory : WebApplicationFactory<Program>
                         && (
                             d.ImplementationType == typeof(JudgeConsumer)
                             || d.ImplementationType == typeof(JudgeTestConsumer)
+                            // Sqlite 連線不能多執行緒共用，摘要 worker 由測試自己啟動
+                            || d.ImplementationType == typeof(PostSummaryWorker)
                         )
                     )
                     .ToList()
@@ -229,7 +234,7 @@ public class ApiFactory : WebApplicationFactory<Program>
             // ----- Ollama：固定回一段摘要 -----
             services
                 .AddHttpClient<OllamaHelper>()
-                .ConfigurePrimaryHttpMessageHandler(() => new FakeOllamaHandler());
+                .ConfigurePrimaryHttpMessageHandler(() => new FakeOllamaHandler(Ollama));
         });
     }
 
@@ -277,17 +282,41 @@ public class ApiFactory : WebApplicationFactory<Program>
         }
     }
 
-    private sealed class FakeOllamaHandler : HttpMessageHandler
+    private sealed class FakeOllamaHandler(FakeOllama ollama) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken
-        ) =>
-            Task.FromResult(
-                new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = JsonContent.Create(new { response = "摘要" }),
-                }
+        )
+        {
+            var body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            using var json = JsonDocument.Parse(body);
+            return await ollama.RespondAsync(
+                json.RootElement.GetProperty("prompt").GetString()!,
+                cancellationToken
             );
+        }
+    }
+}
+
+/// <summary>可由測試改寫行為的假 Ollama；只記錄摘要的 prompt，異動紀錄的呼叫固定成功。</summary>
+public class FakeOllama
+{
+    public List<string> SummaryPrompts { get; } = [];
+    public Func<string, CancellationToken, Task<HttpResponseMessage>> OnSummary { get; set; } =
+        (_, _) => Task.FromResult(Reply("摘要"));
+
+    public static HttpResponseMessage Reply(string text, string doneReason = "stop") =>
+        new(HttpStatusCode.OK)
+        {
+            Content = JsonContent.Create(new { response = text, done_reason = doneReason }),
+        };
+
+    internal Task<HttpResponseMessage> RespondAsync(string prompt, CancellationToken ct)
+    {
+        if (!prompt.Contains("重點摘要"))
+            return Task.FromResult(Reply("異動紀錄"));
+        SummaryPrompts.Add(prompt);
+        return OnSummary(prompt, ct);
     }
 }

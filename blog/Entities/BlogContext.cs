@@ -15,6 +15,7 @@ namespace blog.Entities
         public DbSet<PostsChangeRecord> PostsChangeRecords { get; set; }
         public DbSet<PostsTagMapping> PostsTagsMapping { get; set; }
         public DbSet<PostsTag> PostsTags { get; set; }
+        public DbSet<PostsSummary> PostsSummaries { get; set; }
         public DbSet<Files> Files { get; set; }
 
         #region 食譜
@@ -102,6 +103,23 @@ namespace blog.Entities
                     .WithMany(e => e.PostsChangeRecords)
                     .HasForeignKey(e => e.FK_PostsId)
                     .HasPrincipalKey(e => e.Id)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            builder.Entity<PostsSummary>(entity =>
+            {
+                entity.HasKey(x => x.Id);
+
+                entity.Property(x => x.Summary).IsRequired();
+                entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.CreateDate).HasDefaultValueSql("GETDATE()");
+                entity.Property(x => x.UpdateDate).HasDefaultValueSql("GETDATE()");
+                entity.HasIndex(x => x.FK_PostsId).IsUnique();
+
+                entity
+                    .HasOne(e => e.Posts)
+                    .WithOne(e => e.PostsSummary)
+                    .HasForeignKey<PostsSummary>(e => e.FK_PostsId)
                     .OnDelete(DeleteBehavior.Cascade);
             });
 

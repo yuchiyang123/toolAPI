@@ -165,25 +165,6 @@ namespace blog.Services
             await context.SaveChangesAsync();
         }
 
-        public async Task<string> GetPostAISummary(int id)
-        {
-            var content =
-                await repository
-                    .GetPostNoIncludeAny()
-                    .Where(x => x.Id == id)
-                    .Select(x => x.Content)
-                    .FirstOrDefaultAsync()
-                ?? throw new Exception("找不到對應文章");
-
-            var dto = new AiDtoRequest
-            {
-                Prompt = $"用繁體中文輸出詳細的摘要，只輸出摘要：\n{content}",
-            };
-
-            return await ollamaHelper.GetOllamaResponse(dto)
-                ?? throw new Exception("AI 摘要產生失敗");
-        }
-
         public async Task<List<string>> GetTags()
         {
             return await repository.GetTags().Select(x => x.PostsTag.Tag).Distinct().ToListAsync();

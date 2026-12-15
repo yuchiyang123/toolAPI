@@ -199,12 +199,4 @@ public class PostTests : IntegrationTestBase
         var tags = await ReadJson<List<string>>(res);
         Assert.Equal(["seed"], tags);
     }
-
-    [Fact]
-    public async Task Summary_UsesOllamaStub()
-    {
-        var res = await Client.GetAsync($"/api/Post/{SeedPostId}/summary");
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        Assert.Contains("摘要", await res.Content.ReadAsStringAsync());
-    }
 }

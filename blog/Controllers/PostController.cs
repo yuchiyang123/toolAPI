@@ -10,7 +10,11 @@ namespace blog.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    public class PostController(PostService service, BlogCacheService cacheService) : ControllerBase
+    public class PostController(
+        PostService service,
+        BlogCacheService cacheService,
+        PostSummaryService summaryService
+    ) : ControllerBase
     {
         [HttpGet()]
         public async Task<PageResponseDto<PostDto>> GetPostAsync([FromQuery] PostRequestDto dto)
@@ -43,7 +47,7 @@ namespace blog.Controllers
                 return Forbid();
             await service.UpdatePostAsync(dto);
             await cacheService.InvalidatePostAsync(dto.Id);
-            await cacheService.InvalidatePostSummaryAsync(dto.Id);
+            await summaryService.OnPostUpdatedAsync(dto.Id);
             await cacheService.InvalidatePostListAsync();
             return Ok();
         }
@@ -58,7 +62,7 @@ namespace blog.Controllers
 
             await service.DeletePostAsync(id);
             await cacheService.InvalidatePostAsync(id);
-            await cacheService.InvalidatePostSummaryAsync(id);
+            await summaryService.OnPostDeletedAsync(id);
             await cacheService.InvalidatePostListAsync();
             return Ok();
         }
@@ -70,11 +74,38 @@ namespace blog.Controllers
             return Ok();
         }
 
+        /// <summary>
+        /// 200 = 摘要內容；202 = 背景產生中，稍後再查；204 = 沒有摘要（generate=false 或文章沒有文字）；
+        /// 503 = 剛產生失敗，冷卻後可再試；404 = 文章不存在。
+        /// </summary>
         [HttpGet("{id}/summary")]
-        public async Task<ActionResult<string>> GetAiSummaryAsync(int id)
+        public async Task<ActionResult<string>> GetAiSummaryAsync(
+            int id,
+            [FromQuery] bool generate = true,
+            CancellationToken ct = default
+        )
         {
-            var content = await cacheService.GetPostSummaryAsync(id);
-            return Ok(content);
+            var result = await summaryService.GetAsync(id, generate, ct);
+            return result.Status switch
+            {
+                PostSummaryStatus.Ready => Ok(result.Summary),
+                PostSummaryStatus.Pending => StatusCode(StatusCodes.Status202Accepted),
+                PostSummaryStatus.None => NoContent(),
+                PostSummaryStatus.Failed => StatusCode(StatusCodes.Status503ServiceUnavailable),
+                _ => NotFound(),
+            };
+        }
+
+        /// <summary>刪除摘要（DB + Redis）並在背景重新產生，限文章作者。</summary>
+        [HttpDelete("{id}/summary")]
+        [Authorize]
+        public async Task<ActionResult> ResetAiSummaryAsync(int id, CancellationToken ct)
+        {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (!await service.ValidUpdatePostUser(id, userId))
+                return Forbid();
+            await summaryService.ResetAsync(id, ct);
+            return StatusCode(StatusCodes.Status202Accepted);
         }
 
         [HttpGet("tags")]

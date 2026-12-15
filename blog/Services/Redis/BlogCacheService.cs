@@ -16,8 +16,7 @@ namespace blog.Services.Redis
         IDistributedCache cache,
         IConnectionMultiplexer connectionMultiplexer,
         CacheHelper cacheHelper,
-        PostRepository repository,
-        OllamaHelper ollamaHelper
+        PostRepository repository
     )
     {
         private readonly IDatabase _database = connectionMultiplexer.GetDatabase();
@@ -58,92 +57,6 @@ namespace blog.Services.Redis
         public async Task InvalidatePostListAsync()
         {
             await cache.BumpListVersionAsync(PageEnums.PostList);
-        }
-        #endregion
-
-        #region Post Summary
-        /// <summary>搶 lock 最多重試次數（50ms × 20 = 1 秒），超過就直接產生摘要、不寫快取</summary>
-        private const int MaxLockAttempts = 20;
-
-        public async Task<string?> GetPostSummaryAsync(
-            int id,
-            CancellationToken ct = default,
-            int attempt = 0
-        )
-        {
-            var key = CacheKeys.PostSummary(id);
-            var cached = await cache.GetStringAsync(key, ct);
-
-            if (cached is not null)
-            {
-                if (cached.IsCachedNull())
-                    return null;
-                return cached;
-            }
-
-            var lockKey = CacheKeys.LockKey(key);
-            if (attempt >= MaxLockAttempts)
-                return await GenerateSummaryAsync(id, ct);
-
-            if (await cacheHelper.AcquireLock(lockKey, TimeSpan.FromMinutes(10)))
-            {
-                try
-                {
-                    var content = await repository
-                        .GetPostNoIncludeAny()
-                        .Where(x => x.Id == id)
-                        .Select(x => x.Content)
-                        .FirstOrDefaultAsync(ct);
-
-                    if (content is null)
-                    {
-                        await cache.SaveRedisForNullAsync(key, ct);
-                        return null;
-                    }
-
-                    var dto = ollamaHelper.GetAiDtoRequest(content);
-                    var aiResponse = await ollamaHelper.GetOllamaResponse(dto);
-
-                    if (aiResponse is not null)
-                    {
-                        await cache.SaveRedisForStringAsync(key, aiResponse, ct);
-                    }
-                    else
-                    {
-                        await cache.SaveRedisForNullAsync(key, ct);
-                        return null;
-                    }
-
-                    return aiResponse;
-                }
-                finally
-                {
-                    await cacheHelper.ReleaseLock(lockKey);
-                }
-            }
-            else
-            {
-                await Task.Delay(50, ct);
-                return await GetPostSummaryAsync(id, ct, attempt + 1);
-            }
-        }
-
-        /// <summary>不經快取、不搶 lock 直接產生摘要（lock 重試耗盡時的 fallback）</summary>
-        private async Task<string?> GenerateSummaryAsync(int id, CancellationToken ct)
-        {
-            var content = await repository
-                .GetPostNoIncludeAny()
-                .Where(x => x.Id == id)
-                .Select(x => x.Content)
-                .FirstOrDefaultAsync(ct);
-            if (content is null)
-                return null;
-            return await ollamaHelper.GetOllamaResponse(ollamaHelper.GetAiDtoRequest(content));
-        }
-
-        public async Task InvalidatePostSummaryAsync(int id)
-        {
-            await cache.RemoveAsync(CacheKeys.PostSummary(id));
         }
         #endregion
 

@@ -113,7 +113,11 @@ builder.Services.AddHttpContextAccessor();
 // ----- 應用服務 -----
 builder.Services.AddScoped<UserService>();
 builder.Services.AddScoped<PostService>();
-builder.Services.AddHttpClient<OllamaHelper>(client => client.Timeout = TimeSpan.FromSeconds(60));
+builder.Services.AddHttpClient<OllamaHelper>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<PostSummaryQueue>();
+builder.Services.AddScoped<PostSummaryService>();
+builder.Services.AddHostedService<PostSummaryWorker>();
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<RecipeService>();
 builder.Services.AddScoped<FileHelper>();

@@ -91,6 +91,44 @@ namespace blog.Migrations
                     b.ToTable("PostsChangeRecord");
                 });
 
+            modelBuilder.Entity("blog.Entities.Blog.PostsSummary", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("CreateDate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetime2")
+                        .HasDefaultValueSql("GETDATE()");
+
+                    b.Property<int>("FK_PostsId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetime2")
+                        .HasDefaultValueSql("GETDATE()");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FK_PostsId")
+                        .IsUnique();
+
+                    b.ToTable("PostsSummary");
+                });
+
             modelBuilder.Entity("blog.Entities.Blog.PostsTag", b =>
                 {
                     b.Property<int>("Id")
@@ -1068,6 +1106,17 @@ namespace blog.Migrations
                     b.Navigation("Users");
                 });
 
+            modelBuilder.Entity("blog.Entities.Blog.PostsSummary", b =>
+                {
+                    b.HasOne("blog.Entities.Blog.Posts", "Posts")
+                        .WithOne("PostsSummary")
+                        .HasForeignKey("blog.Entities.Blog.PostsSummary", "FK_PostsId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Posts");
+                });
+
             modelBuilder.Entity("blog.Entities.Blog.PostsTagMapping", b =>
                 {
                     b.HasOne("blog.Entities.Blog.Posts", "Posts")
@@ -1468,6 +1517,8 @@ namespace blog.Migrations
             modelBuilder.Entity("blog.Entities.Blog.Posts", b =>
                 {
                     b.Navigation("PostsChangeRecords");
+
+                    b.Navigation("PostsSummary");
 
                     b.Navigation("PostsTagsMapping");
                 });

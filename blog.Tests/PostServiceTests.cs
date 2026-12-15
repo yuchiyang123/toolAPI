@@ -50,8 +50,7 @@ public class PostServiceTests
             cache,
             mockMultiplexer.Object,
             cacheHelper,
-            repository,
-            ollamaHelper
+            repository
         );
         return new PostService(
             mockMapper.Object,
