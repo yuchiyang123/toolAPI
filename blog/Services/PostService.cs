@@ -156,15 +156,6 @@ namespace blog.Services
             await context.SaveChangesAsync();
         }
 
-        public async Task UpdatePostsViewAsync(int id)
-        {
-            var entity =
-                await repository.GetPostNoIncludeAny().FirstOrDefaultAsync(x => x.Id == id)
-                ?? throw new Exception("找不到對應的文章");
-            entity.View += 1;
-            await context.SaveChangesAsync();
-        }
-
         public async Task<List<string>> GetTags()
         {
             return await repository.GetTags().Select(x => x.PostsTag.Tag).Distinct().ToListAsync();

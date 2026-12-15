@@ -31,6 +31,10 @@ namespace blog.Common.Helper.Key
             string filterSHA
         ) => $"{service}:v{version}:{filterSHA}:pi{index}:ps{size}";
 
-        public static string PostViews(int id) => $"views:{id}";
+        /// <summary>所有文章的瀏覽數，Redis hash（field = 文章 Id）</summary>
+        public const string PostViews = "post:views";
+
+        /// <summary>改用 hash 之前，每篇一把的字串 key；只在第一次讀到該文章時帶入舊值</summary>
+        public static string LegacyPostViews(int id) => $"views:{id}";
     }
 }

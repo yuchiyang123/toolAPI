@@ -118,6 +118,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<PostSummaryQueue>();
 builder.Services.AddScoped<PostSummaryService>();
 builder.Services.AddHostedService<PostSummaryWorker>();
+builder.Services.AddHostedService<PostViewSyncWorker>();
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<RecipeService>();
 builder.Services.AddScoped<FileHelper>();

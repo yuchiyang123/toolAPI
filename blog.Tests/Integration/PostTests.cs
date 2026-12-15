@@ -2,7 +2,9 @@
 using System.Net.Http.Json;
 using blog.Dtos;
 using blog.Dtos.Page;
+using blog.Services.Redis;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace blog.Tests.Integration;
 
@@ -79,6 +81,64 @@ public class PostTests : IntegrationTestBase
         );
         var listItem = Assert.Single(afterList.Items, x => x.Id == SeedPostId);
         Assert.Equal(startView + 1, int.Parse(listItem.View));
+    }
+
+    private async Task<int> DetailView() =>
+        int.Parse(
+            (
+                await ReadJson<PostDetailDto>(await Client.GetAsync($"/api/Post/{SeedPostId}"))
+            ).View
+        );
+
+    [Fact]
+    public async Task Detail_WhenPostCacheIsGone_StillShowsLiveViews()
+    {
+        // 迴歸測試：文章快取過期後，第一個讀者曾經看到 DB 的舊值（0 views）
+        for (var i = 0; i < 3; i++)
+            await Client.PatchAsync($"/api/Post/view/{SeedPostId}", null);
+
+        Assert.Equal(3, await DetailView()); // 快取還沒建立
+        Assert.Equal(3, await DetailView()); // 快取命中
+    }
+
+    [Fact]
+    public async Task Views_CarryOverFromLegacyStringKey()
+    {
+        Factory.RedisStrings[$"views:{SeedPostId}"] = 12;
+
+        Assert.Equal(12, await DetailView());
+        await Client.PatchAsync($"/api/Post/view/{SeedPostId}", null);
+        Assert.Equal(13, await DetailView());
+    }
+
+    [Fact]
+    public async Task Views_FlushToDb_SurviveRedisLoss_AndNeverGoDown()
+    {
+        for (var i = 0; i < 2; i++)
+            await Client.PatchAsync($"/api/Post/view/{SeedPostId}", null);
+
+        async Task<int> Flush()
+        {
+            using var scope = Factory.Services.CreateScope();
+            return await scope
+                .ServiceProvider.GetRequiredService<BlogCacheService>()
+                .FlushViewsToDbAsync();
+        }
+
+        Assert.Equal(1, await Flush());
+        Factory.Views.Clear();
+        Assert.Equal(2, await DetailView());
+
+        Factory.Views[SeedPostId] = 1;
+        Assert.Equal(0, await Flush());
+        Assert.Equal(2, RunInScope(ctx => ctx.Posts.Single(p => p.Id == SeedPostId).View));
+    }
+
+    [Fact]
+    public async Task ViewIncrement_MissingPost_DoesNotCreateCounter()
+    {
+        await Client.PatchAsync("/api/Post/view/999999", null);
+        Assert.Empty(Factory.Views);
     }
 
     [Fact]

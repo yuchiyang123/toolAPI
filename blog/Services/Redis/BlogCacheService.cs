@@ -26,25 +26,24 @@ namespace blog.Services.Redis
         {
             var key = CacheKeys.Post(id);
             var cached = await cache.GetStringAsync(key, ct);
+            if (cached.IsCachedNull())
+                return null;
 
-            if (cached is not null)
-            {
-                if (cached.IsCachedNull())
-                    return null;
-                var dto = JsonSerializer.Deserialize<PostDetailDto>(cached);
-                if (dto is null)
-                    return null;
-                var view = await GetViewCountAsync(id);
-                dto.View = view.ToString();
-                return dto;
-            }
+            var dto = cached is not null
+                ? JsonSerializer.Deserialize<PostDetailDto>(cached)
+                : await cacheHelper.SaveCacheAsync<PostDetailDto>(
+                    key,
+                    () => repository.GetPostDetail(),
+                    x => x.Id == id,
+                    ct
+                );
+            if (dto is null)
+                return null;
 
-            return await cacheHelper.SaveCacheAsync<PostDetailDto>(
-                key,
-                () => repository.GetPostDetail(),
-                x => x.Id == id,
-                ct
-            );
+            // 不管內容來自快取還是剛從 DB 撈的，瀏覽數一律以 Redis 為準。
+            // DB 的 View 是定時回寫的舊值，以前快取過期後的第一個讀者會直接看到它（通常是 0）。
+            dto.View = (await GetViewCountAsync(id)).ToString();
+            return dto;
         }
 
         public async Task InvalidatePostAsync(int id)
@@ -61,51 +60,27 @@ namespace blog.Services.Redis
         #endregion
 
         #region Post Views
-        /// <summary>
-        /// 瀏覽數 +1（Redis INCR）。Redis 沒有這把 key 時先從 DB 帶入現值再加。
-        /// 回傳加完後的值；DB 回寫由呼叫端決定（建議定時批次）。
-        /// </summary>
+        // 瀏覽數全部放在同一個 Redis hash：field = 文章 Id，value = 次數。
+        // Redis 是即時值，DB 的 Posts.View 由 PostViewSyncWorker 定時回寫，當作 Redis 資料遺失時的底。
+
+        /// <summary>瀏覽數 +1（HINCRBY），回傳加完後的值；文章不存在時回 0、不寫入。</summary>
         public async Task<long> IncrementViewAsync(int id)
         {
-            var key = CacheKeys.PostViews(id);
-            if (!await _database.KeyExistsAsync(key))
-            {
-                var dbView = await GetViewCountFromDbAsync(id);
-                // NX：若同時有另一個請求已經初始化，這裡不會覆蓋
-                await _database.StringSetAsync(key, dbView, when: When.NotExists);
-            }
-            return await _database.StringIncrementAsync(key);
+            if (
+                !await _database.HashExistsAsync(CacheKeys.PostViews, id)
+                && (await SeedViewsAsync([id])).Count == 0
+            )
+                return 0;
+            return await _database.HashIncrementAsync(CacheKeys.PostViews, id);
         }
 
-        /// <summary>
-        /// 讀瀏覽數：Redis 優先，沒有才回 DB（並順手寫進 Redis）。
-        /// </summary>
         public async Task<long> GetViewCountAsync(int id)
         {
-            var key = CacheKeys.PostViews(id);
-            var cached = await _database.StringGetAsync(key);
-            if (cached.HasValue && cached.TryParse(out long v))
-                return v;
-            var dbView = await GetViewCountFromDbAsync(id);
-            await _database.StringSetAsync(key, dbView, when: When.NotExists);
-            return dbView;
-        }
-
-        private async Task<int> GetViewCountFromDbAsync(int id)
-        {
-            return await repository
-                .GetPostNoIncludeAny()
-                .Where(x => x.Id == id)
-                .Select(x => x.View)
-                .FirstOrDefaultAsync();
+            return (await GetViewCountsAsync([id])).GetValueOrDefault(id);
         }
 
         /// <summary>
-        /// 批次讀取多篇文章目前的瀏覽數（一次 Redis MGET，不是逐篇查）。
-        /// 給文章列表用：列表本身整頁快取（見 PageHelper.ToPageResponseDtoWithCache），
-        /// 瀏覽數是唯一「看一次就變」的欄位，不能跟著整頁一起快取到 TTL 到期才更新，
-        /// 所以列表快取命中後還是要在這裡把每篇的 View 蓋成即時值 ——
-        /// 跟 GetPostDetailAsync 對單篇做的事一樣，只是這裡一次做完一整頁。
+        /// 一次讀多篇文章的瀏覽數（HMGET）。列表整頁快取，瀏覽數要在快取命中後用這裡的即時值蓋上去。
         /// </summary>
         public async Task<Dictionary<int, long>> GetViewCountsAsync(IEnumerable<int> ids)
         {
@@ -113,38 +88,69 @@ namespace blog.Services.Redis
             if (idList.Count == 0)
                 return [];
 
-            var keys = idList.Select(id => (RedisKey)CacheKeys.PostViews(id)).ToArray();
-            var values = await _database.StringGetAsync(keys);
+            // 沒有值的 RedisValue 做 TryParse 會回 true 和 0，所以下面一定要先看 HasValue
+            var values = await _database.HashGetAsync(
+                CacheKeys.PostViews,
+                idList.Select(id => (RedisValue)id).ToArray()
+            );
 
             var result = new Dictionary<int, long>();
-            var missingIds = new List<int>();
+            var missing = new List<int>();
             for (var i = 0; i < idList.Count; i++)
             {
                 if (values[i].HasValue && values[i].TryParse(out long v))
                     result[idList[i]] = v;
                 else
-                    missingIds.Add(idList[i]);
+                    missing.Add(idList[i]);
             }
 
-            if (missingIds.Count > 0)
+            if (missing.Count > 0)
             {
-                var dbViews = await repository
-                    .GetPostNoIncludeAny()
-                    .Where(x => missingIds.Contains(x.Id))
-                    .Select(x => new { x.Id, x.View })
-                    .ToListAsync();
-                foreach (var item in dbViews)
-                {
-                    result[item.Id] = item.View;
-                    // NX：跟單篇的 GetViewCountAsync 一致，避免蓋掉同時間別的請求剛寫入的值
-                    await _database.StringSetAsync(
-                        CacheKeys.PostViews(item.Id),
-                        item.View,
-                        when: When.NotExists
-                    );
-                }
+                foreach (var (id, view) in await SeedViewsAsync(missing))
+                    result[id] = view;
             }
+            return result;
+        }
 
+        /// <summary>把 Redis 的瀏覽數寫回 DB，只會往上加，回傳更新的篇數。</summary>
+        public async Task<int> FlushViewsToDbAsync(CancellationToken ct = default)
+        {
+            var updated = 0;
+            foreach (var entry in await _database.HashGetAllAsync(CacheKeys.PostViews))
+            {
+                if (!entry.Name.TryParse(out int id) || !entry.Value.TryParse(out int view))
+                    continue;
+                updated += await repository
+                    .GetPostNoIncludeAny()
+                    .Where(x => x.Id == id && x.View < view)
+                    .ExecuteUpdateAsync(x => x.SetProperty(p => p.View, view), ct);
+            }
+            return updated;
+        }
+
+        public Task RemoveViewAsync(int id) =>
+            _database.HashDeleteAsync(CacheKeys.PostViews, id);
+
+        /// <summary>
+        /// hash 裡還沒有的文章：取「舊版 views:{id} 字串 key」和 DB 之中較大的值帶進來。
+        /// HSETNX 不會蓋掉同時間別的請求剛寫入的值。不存在的文章不會出現在結果裡。
+        /// </summary>
+        private async Task<Dictionary<int, long>> SeedViewsAsync(List<int> ids)
+        {
+            var dbViews = await repository
+                .GetPostNoIncludeAny()
+                .Where(x => ids.Contains(x.Id))
+                .Select(x => new { x.Id, x.View })
+                .ToListAsync();
+
+            var result = new Dictionary<int, long>();
+            foreach (var item in dbViews)
+            {
+                var legacy = await _database.StringGetAsync(CacheKeys.LegacyPostViews(item.Id));
+                var seed = legacy.HasValue && legacy.TryParse(out long v) ? Math.Max(v, item.View) : item.View;
+                await _database.HashSetAsync(CacheKeys.PostViews, item.Id, seed, When.NotExists);
+                result[item.Id] = seed;
+            }
             return result;
         }
         #endregion

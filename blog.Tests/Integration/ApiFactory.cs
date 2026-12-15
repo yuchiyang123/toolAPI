@@ -38,6 +38,10 @@ public class ApiFactory : WebApplicationFactory<Program>
     public Mock<IChannel> Channel { get; } = new();
     public Mock<IConnection> RabbitConnection { get; } = new();
     public FakeOllama Ollama { get; } = new();
+
+    /// <summary>假 Redis 的瀏覽數 hash 與字串 key</summary>
+    public Dictionary<int, long> Views { get; } = [];
+    public Dictionary<string, RedisValue> RedisStrings { get; } = [];
     public Mock<IDockerClient> DockerClient { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -97,7 +101,6 @@ public class ApiFactory : WebApplicationFactory<Program>
 
             // ----- Redis -----
             var db = new Mock<IDatabase>();
-            var counters = new Dictionary<string, long>();
             // StackExchange.Redis 的 StringSetAsync 有兩個「4 個位置參數」看起來很像但其實不同
             // 的多載：一個沒有 CommandFlags（CacheHelper.AcquireLock 用的是這個），一個有。
             // C# 選多載時優先選「參數個數剛好對上、不用補預設值」的那個，所以呼叫端沒帶
@@ -137,44 +140,70 @@ public class ApiFactory : WebApplicationFactory<Program>
                 .ReturnsAsync(true);
             db.Setup(d => d.KeyDeleteAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
                 .ReturnsAsync(true);
+            // 舊版 views:{id} 字串 key；其餘字串快取走 AddDistributedMemoryCache，不經過這裡
+            db.Setup(d => d.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
+                .ReturnsAsync(
+                    (RedisKey k, CommandFlags _) =>
+                        RedisStrings.TryGetValue(k.ToString(), out var v) ? v : RedisValue.Null
+                );
+            // 瀏覽數 hash（只有一把 key，直接用 field 當字典 key）
             db.Setup(d =>
-                    d.StringIncrementAsync(
+                    d.HashExistsAsync(
                         It.IsAny<RedisKey>(),
+                        It.IsAny<RedisValue>(),
+                        It.IsAny<CommandFlags>()
+                    )
+                )
+                .ReturnsAsync((RedisKey _, RedisValue f, CommandFlags _) => Views.ContainsKey((int)f));
+            db.Setup(d =>
+                    d.HashGetAsync(
+                        It.IsAny<RedisKey>(),
+                        It.IsAny<RedisValue[]>(),
+                        It.IsAny<CommandFlags>()
+                    )
+                )
+                .ReturnsAsync(
+                    (RedisKey _, RedisValue[] fs, CommandFlags _) =>
+                        fs.Select(f =>
+                                Views.TryGetValue((int)f, out var v) ? (RedisValue)v : RedisValue.Null
+                            )
+                            .ToArray()
+                );
+            db.Setup(d => d.HashGetAllAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
+                .ReturnsAsync(() => Views.Select(x => new HashEntry(x.Key, x.Value)).ToArray());
+            db.Setup(d =>
+                    d.HashSetAsync(
+                        It.IsAny<RedisKey>(),
+                        It.IsAny<RedisValue>(),
+                        It.IsAny<RedisValue>(),
+                        When.NotExists,
+                        It.IsAny<CommandFlags>()
+                    )
+                )
+                .ReturnsAsync(
+                    (RedisKey _, RedisValue f, RedisValue v, When _, CommandFlags _) =>
+                        Views.TryAdd((int)f, (long)v)
+                );
+            db.Setup(d =>
+                    d.HashIncrementAsync(
+                        It.IsAny<RedisKey>(),
+                        It.IsAny<RedisValue>(),
                         It.IsAny<long>(),
                         It.IsAny<CommandFlags>()
                     )
                 )
                 .ReturnsAsync(
-                    (RedisKey k, long by, CommandFlags _) =>
-                    {
-                        var key = k.ToString();
-                        counters[key] = counters.GetValueOrDefault(key) + by;
-                        return counters[key];
-                    }
+                    (RedisKey _, RedisValue f, long by, CommandFlags _) =>
+                        Views[(int)f] = Views.GetValueOrDefault((int)f) + by
                 );
-            // 跟 StringIncrementAsync 共用同一個 counters 字典 ——
-            // 只有 INCR 過的 key（瀏覽數）才會反映在這裡；其餘 key（頁面快取內容、
-            // Post 快取本身等）本來就是走 IDistributedCache 的 AddDistributedMemoryCache，
-            // 不經過這個 IDatabase mock，所以維持回 Null 沒問題。
-            db.Setup(d => d.StringGetAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
-                .ReturnsAsync(
-                    (RedisKey k, CommandFlags _) =>
-                        counters.TryGetValue(k.ToString(), out var v)
-                            ? (RedisValue)v
-                            : RedisValue.Null
-                );
-            // 批次版本（BlogCacheService.GetViewCountsAsync 用來一次讀多篇文章的瀏覽數）：
-            // 跟上面單筆版本共用同一個 counters 字典，語意要一致。
-            db.Setup(d => d.StringGetAsync(It.IsAny<RedisKey[]>(), It.IsAny<CommandFlags>()))
-                .ReturnsAsync(
-                    (RedisKey[] keys, CommandFlags _) =>
-                        keys.Select(k =>
-                                counters.TryGetValue(k.ToString(), out var v)
-                                    ? (RedisValue)v
-                                    : RedisValue.Null
-                            )
-                            .ToArray()
-                );
+            db.Setup(d =>
+                    d.HashDeleteAsync(
+                        It.IsAny<RedisKey>(),
+                        It.IsAny<RedisValue>(),
+                        It.IsAny<CommandFlags>()
+                    )
+                )
+                .ReturnsAsync((RedisKey _, RedisValue f, CommandFlags _) => Views.Remove((int)f));
             db.Setup(d => d.KeyExistsAsync(It.IsAny<RedisKey>(), It.IsAny<CommandFlags>()))
                 .ReturnsAsync(false);
             db.Setup(d =>
@@ -222,6 +251,7 @@ public class ApiFactory : WebApplicationFactory<Program>
                             || d.ImplementationType == typeof(JudgeTestConsumer)
                             // Sqlite 連線不能多執行緒共用，摘要 worker 由測試自己啟動
                             || d.ImplementationType == typeof(PostSummaryWorker)
+                            || d.ImplementationType == typeof(PostViewSyncWorker)
                         )
                     )
                     .ToList()

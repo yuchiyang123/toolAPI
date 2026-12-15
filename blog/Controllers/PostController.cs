@@ -62,6 +62,7 @@ namespace blog.Controllers
 
             await service.DeletePostAsync(id);
             await cacheService.InvalidatePostAsync(id);
+            await cacheService.RemoveViewAsync(id);
             await summaryService.OnPostDeletedAsync(id);
             await cacheService.InvalidatePostListAsync();
             return Ok();
