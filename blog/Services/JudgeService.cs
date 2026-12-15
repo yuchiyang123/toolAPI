@@ -20,7 +20,7 @@ using Newtonsoft.Json.Linq;
 
 namespace blog.Services
 {
-    public class JudgeService(
+    public partial class JudgeService(
         IMapper mapper,
         IDistributedCache cache,
         JudgeRepository repository,
@@ -89,20 +89,7 @@ namespace blog.Services
             string? containerId = null;
             try
             {
-                var localImages = JudgeConfig.LocalImages;
-
-                if (!localImages.Contains(image))
-                {
-                    var (fromImage, tag) = image.Split(':') is [var f, var t]
-                        ? (f, t)
-                        : (image, "latest");
-                    await _docker.Images.CreateImageAsync(
-                        new ImagesCreateParameters { FromImage = fromImage, Tag = tag },
-                        null,
-                        new Progress<JSONMessage>(),
-                        ct
-                    );
-                }
+                await EnsureImageAsync(image, ct);
 
                 var pidsLimit = dto.Language switch
                 {
@@ -206,6 +193,77 @@ namespace blog.Services
                 }
             }
         }
+
+        /// <summary>
+        /// 沙盒 daemon 已有 image 就直接用。以前每次判題都連 Docker Hub 拉一次，
+        /// 除了慢，外網一不通（VM 的 IPv6 路由是壞的）整個 Python 判題就會失敗。
+        /// </summary>
+        private async Task EnsureImageAsync(string image, CancellationToken ct)
+        {
+            try
+            {
+                await _docker.Images.InspectImageAsync(image, ct);
+                return;
+            }
+            catch (DockerImageNotFoundException ex)
+            {
+                // 本機自建的 image 在 registry 上不存在，只能重新匯入（見 judge-sandbox/csharp/README.md）
+                if (JudgeConfig.LocalImages.Contains(image))
+                    throw new InvalidOperationException($"沙盒缺少 image {image}，需重新匯入", ex);
+            }
+
+            var (fromImage, tag) = image.Split(':') is [var f, var t] ? (f, t) : (image, "latest");
+            await _docker.Images.CreateImageAsync(
+                new ImagesCreateParameters { FromImage = fromImage, Tag = tag },
+                null,
+                new Progress<JSONMessage>(),
+                ct
+            );
+        }
+
+        /// <summary>
+        /// 有測資沒跑出結果（編譯失敗、執行中斷、逾時）就不算通過；
+        /// 以前只看「有沒有失敗的結果」，一筆結果都沒有時會被誤判成 AC。
+        /// </summary>
+        private static SubmissionStatus DetermineStatus(
+            JudgeResult result,
+            List<JudgeResultReponse> cases,
+            int expectedCount
+        )
+        {
+            if (result.Stderr == JudgeErrorMsg.Time_Limit_Exceeded.ToString())
+                return SubmissionStatus.TLE;
+            if (cases.Count == 0 || cases.Count < expectedCount)
+                return SubmissionStatus.RE;
+            return cases.All(x => x.IsPassed) ? SubmissionStatus.AC : SubmissionStatus.WA;
+        }
+
+        /// <summary>
+        /// C# 的編譯錯誤由 dotnet 印在 stdout，stderr 只有一句 build failed，
+        /// 執行失敗時把真正的錯誤（行號 + 訊息）挑出來給使用者看。
+        /// </summary>
+        private static string? BuildErrorMessage(JudgeResult result, SubmissionStatus status)
+        {
+            if (status != SubmissionStatus.RE)
+                return result.Stderr;
+
+            var compileErrors = CompileError()
+                .Matches(result.Stdout ?? string.Empty)
+                .Select(m => $"({m.Groups[1].Value}): {m.Groups[2].Value.Trim()}")
+                .Distinct()
+                .ToList();
+            if (compileErrors.Count > 0)
+                return string.Join("\n", compileErrors);
+            return string.IsNullOrWhiteSpace(result.Stderr)
+                ? "程式提前結束，沒有產生完整結果（可能是記憶體超過限制）"
+                : result.Stderr;
+        }
+
+        [GeneratedRegex(
+            @"\((\d+,\d+)\): (error CS\d+: [^\r\n]*?)(?: \[[^\]\r\n]*\])?\r?$",
+            RegexOptions.Multiline
+        )]
+        private static partial Regex CompileError();
 
         /// <summary>
         /// 查詢並列出所有問題列表
@@ -330,30 +388,19 @@ namespace blog.Services
                 .Where(x => x.Id == dto.Id)
                 .FirstAsync(ct);
             var expectedResult = entity.Functions.ToDictionary(x => x.Id, x => x.Expected);
-            if (results == null)
-            {
-                SubmissionStatus status =
-                    resultDto.Stderr == JudgeErrorMsg.Time_Limit_Exceeded.ToString()
-                        ? SubmissionStatus.TLE
-                        : SubmissionStatus.RE;
-                context.Submissions.Add(CombinationSubmission(dto, status, null));
-                await context.SaveChangesAsync(ct);
-                var testResultDtoForNull = await GetTestResultDto(dto.Id, dto.Language, ct);
-                testResultDtoForNull.ErrorMessage = resultDto.Stderr;
-                return testResultDtoForNull;
-            }
+            var testResultCase = ConvertTestResult(results ?? [], expectedResult);
+            var status = DetermineStatus(resultDto, testResultCase, expectedResult.Count);
 
-            var testResultCase = ConvertTestResult(results, expectedResult);
-
-            SubmissionStatus nobuildErrorStatus = testResultCase.Any(x => !x.IsPassed)
-                ? SubmissionStatus.WA
-                : SubmissionStatus.AC;
-
-            var addEntity = CombinationSubmission(dto, nobuildErrorStatus, testResultCase);
-            context.Submissions.Add(addEntity);
+            var submission = CombinationSubmission(
+                dto,
+                status,
+                testResultCase,
+                expectedResult.Count
+            );
+            context.Submissions.Add(submission);
             await context.SaveChangesAsync(ct);
 
-            return await CombinTestResult(dto, resultDto, ct);
+            return await CombinTestResult(dto, submission.Id, resultDto, ct);
         }
 
         /// <summary>
@@ -385,39 +432,28 @@ namespace blog.Services
                 ct
             );
             var results = resultDto.Stdout?.Split(JudgeHelper.SplitSpecialSymbols);
-            if (results == null)
-            {
-                var testResultDtoForNull = await GetTestResultDto(dto.Id, dto.Language, ct);
-                testResultDtoForNull.ErrorMessage = resultDto.Stderr;
-                SubmissionStatus status =
-                    resultDto.Stderr == JudgeErrorMsg.Time_Limit_Exceeded.ToString()
-                        ? SubmissionStatus.TLE
-                        : SubmissionStatus.RE;
-                return testResultDtoForNull;
-            }
-
-            var testResultCase = ConvertTestResult(results, testOutPut);
-            SubmissionStatus nobuildErrorStatus = testResultCase.Any(x => !x.IsPassed)
-                ? SubmissionStatus.WA
-                : SubmissionStatus.AC;
-            return CombinTestResult(dto, nobuildErrorStatus, resultDto, testResultCase);
+            var testResultCase = ConvertTestResult(results ?? [], testOutPut);
+            var status = DetermineStatus(resultDto, testResultCase, testOutPut.Count);
+            return CombinTestResult(dto, status, resultDto, testResultCase);
         }
 
         /// <summary>
         /// 取得對應的問題測試結果並且組裝成共用的Response後回傳
         /// </summary>
         /// <param name="dto">測試resquest</param>
+        /// <param name="submissionId">這次提交的 Id</param>
         /// <param name="resultDto">結果dto</param>
         /// <param name="ct"></param>
         /// <returns></returns>
         private async Task<SubmissionResponse> CombinTestResult(
             JudgeRequestDto dto,
+            int submissionId,
             JudgeResult resultDto,
             CancellationToken ct = default
         )
         {
-            var testResultDto = await GetTestResultDto(dto.Id, dto.Language, ct);
-            testResultDto.ErrorMessage = resultDto.Stderr;
+            var testResultDto = await GetTestResultDto(dto.Id, submissionId, dto.Language, ct);
+            testResultDto.ErrorMessage = BuildErrorMessage(resultDto, testResultDto.Status);
             testResultDto.Results = GetJsonValueByResultCases(testResultDto.Results);
             return testResultDto;
         }
@@ -438,7 +474,7 @@ namespace blog.Services
         )
         {
             var passCount = resultReponses?.Where(x => x.IsPassed).Count() ?? 0;
-            var totalCount = resultReponses?.Count ?? 0;
+            var totalCount = requestDto.TestCases.Count;
             List<SubmissionResultDto> results = [];
             var resultCaseDic = requestDto.TestCases.ToDictionary(x => x.Id);
             if (resultReponses == null)
@@ -463,7 +499,7 @@ namespace blog.Services
             {
                 Id = requestDto.Id,
                 Language = requestDto.Language,
-                ErrorMessage = resultDto.Stderr,
+                ErrorMessage = BuildErrorMessage(resultDto, status),
                 Status = status,
                 PassedCount = passCount,
                 TotalCount = totalCount,
@@ -545,7 +581,7 @@ namespace blog.Services
         )
         {
             List<JudgeResultReponse> testResultCase = [];
-            string pattern = @"===(.+?)_(.+?)===(.+)";
+            string pattern = @"===(.+?)_(.+?)===(.*)";
             foreach (var result in results)
             {
                 var match = Regex.Match(result, pattern);
@@ -604,17 +640,19 @@ namespace blog.Services
         /// 取得對應ID和程式語言的題目Dto
         /// </summary>
         /// <param name="id"></param>
+        /// <param name="submissionId"></param>
         /// <param name="judgeLanguage"></param>
         /// <param name="ct"></param>
         /// <returns></returns>
         private async Task<SubmissionResponse> GetTestResultDto(
             int id,
+            int submissionId,
             JudgeLanguageEnum judgeLanguage,
             CancellationToken ct
         )
         {
             var testResponseEntity = await repository
-                .GetTestResultAsQueryable(id, judgeLanguage)
+                .GetTestResultAsQueryable(submissionId, judgeLanguage)
                 .FirstOrDefaultAsync(x => x.Id == id, ct);
             return mapper.Map<SubmissionResponse>(testResponseEntity);
         }
@@ -656,7 +694,8 @@ namespace blog.Services
         private static Submission CombinationSubmission(
             JudgeRequestDto dto,
             SubmissionStatus status,
-            List<JudgeResultReponse>? result,
+            List<JudgeResultReponse> result,
+            int totalCount,
             int userId = 2
         )
         {
@@ -666,21 +705,18 @@ namespace blog.Services
                 Language = dto.Language,
                 Code = dto.Code,
                 Status = status,
-                PassedCount = result?.Count(x => x.IsPassed) ?? 0,
-                TotalCount = result?.Count ?? 0,
+                PassedCount = result.Count(x => x.IsPassed),
+                TotalCount = totalCount,
                 UserId = userId, // 先寫hard code 之後放上 Auth
                 SubmissionResults =
-                    result == null
-                        ? new List<SubmissionResult>()
-                        :
-                        [
-                            .. result.Select(x => new SubmissionResult
-                            {
-                                FunctionId = x.Id,
-                                ActualOutput = x.Output,
-                                IsPassed = x.IsPassed,
-                            }),
-                        ],
+                [
+                    .. result.Select(x => new SubmissionResult
+                    {
+                        FunctionId = x.Id,
+                        ActualOutput = x.Output,
+                        IsPassed = x.IsPassed,
+                    }),
+                ],
             };
         }
     }
