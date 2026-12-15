@@ -38,6 +38,7 @@ public class ApiFactory : WebApplicationFactory<Program>
     public Mock<IChannel> Channel { get; } = new();
     public Mock<IConnection> RabbitConnection { get; } = new();
     public FakeOllama Ollama { get; } = new();
+    public Mock<IDockerClient> DockerClient { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -229,7 +230,7 @@ public class ApiFactory : WebApplicationFactory<Program>
 
             // ----- Docker -----
             services.RemoveAll<IDockerClient>();
-            services.AddSingleton(Mock.Of<IDockerClient>());
+            services.AddSingleton(DockerClient.Object);
 
             // ----- Ollama：固定回一段摘要 -----
             services

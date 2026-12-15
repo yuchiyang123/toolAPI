@@ -81,7 +81,7 @@ public abstract class RabbitMQConsumerBase<TRequest, TReply>(
         {
             var correlationId = ea.BasicProperties.CorrelationId;
 
-            TRequest request;
+            TRequest? request = default;
             TReply reply;
             try
             {
@@ -110,18 +110,29 @@ public abstract class RabbitMQConsumerBase<TRequest, TReply>(
                     requeue: false,
                     stoppingToken
                 );
+                // 一定要回覆，否則前端會永遠停在「判題中」
+                if (request is not null)
+                    await ReplyAsync(request, CreateErrorReply(request, ex), stoppingToken);
                 return;
             }
 
-            var jsonString = JsonSerializer.Serialize(reply, ReplyJsonOptions);
-            await hub
-                .Clients.Client(request.ConnectId)
-                .SendAsync(SignalRRouterKey, SignalRTopic, jsonString, stoppingToken);
+            await ReplyAsync(request, reply, stoppingToken);
         };
 
         await channel.BasicConsumeAsync(QueueName, autoAck: false, consumer, stoppingToken);
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }
+
+    private async Task ReplyAsync(TRequest request, TReply reply, CancellationToken ct)
+    {
+        var jsonString = JsonSerializer.Serialize(reply, ReplyJsonOptions);
+        await hub
+            .Clients.Client(request.ConnectId)
+            .SendAsync(SignalRRouterKey, SignalRTopic, jsonString, ct);
+    }
+
+    /// <summary>處理失敗時回給使用者的結果；不要帶例外細節。</summary>
+    protected abstract TReply CreateErrorReply(TRequest request, Exception exception);
 
     protected abstract Task<TReply> HandleAsync(
         IServiceProvider sp,

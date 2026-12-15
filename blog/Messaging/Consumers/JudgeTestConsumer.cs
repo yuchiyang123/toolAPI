@@ -27,6 +27,11 @@ namespace blog.Messaging.Consumers
         protected override string SignalRRouterKey => SignalREnums.MqMessage.ToString();
         protected override string SignalRTopic => SignalRTopicEnums.JudgeTest.ToString();
 
+        protected override SubmissionResponse CreateErrorReply(
+            JudgeTestRequestDto request,
+            Exception exception
+        ) => SubmissionResponse.SystemError(request, exception);
+
         protected override async Task<SubmissionResponse> HandleAsync(
             IServiceProvider sp,
             JudgeTestRequestDto request,

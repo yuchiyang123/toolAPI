@@ -124,6 +124,23 @@ namespace blog.Dtos.Judge
         public int TotalCount { get; set; }
         public string? ErrorMessage { get; set; }
         public List<SubmissionResultDto>? Results { get; set; }
+
+        /// <summary>判題流程本身失敗（沙盒連不上、題目不存在等），不是使用者程式的錯。</summary>
+        public static SubmissionResponse SystemError(
+            JudgeRequestDto request,
+            Exception exception
+        ) =>
+            new()
+            {
+                Id = request.Id,
+                Language = request.Language,
+                Status = SubmissionStatus.RE,
+                ErrorMessage =
+                    exception is KeyNotFoundException
+                        ? "找不到這個題目，或題目不支援所選的語言"
+                        : "判題系統暫時無法執行，請稍後再試（不是你的程式碼問題）",
+                Results = [],
+            };
     }
 
     public class SubmissionResultDto
