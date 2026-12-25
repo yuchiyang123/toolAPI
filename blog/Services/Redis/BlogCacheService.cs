@@ -128,8 +128,7 @@ namespace blog.Services.Redis
             return updated;
         }
 
-        public Task RemoveViewAsync(int id) =>
-            _database.HashDeleteAsync(CacheKeys.PostViews, id);
+        public Task RemoveViewAsync(int id) => _database.HashDeleteAsync(CacheKeys.PostViews, id);
 
         /// <summary>
         /// hash 裡還沒有的文章：取「舊版 views:{id} 字串 key」和 DB 之中較大的值帶進來。
@@ -147,7 +146,10 @@ namespace blog.Services.Redis
             foreach (var item in dbViews)
             {
                 var legacy = await _database.StringGetAsync(CacheKeys.LegacyPostViews(item.Id));
-                var seed = legacy.HasValue && legacy.TryParse(out long v) ? Math.Max(v, item.View) : item.View;
+                var seed =
+                    legacy.HasValue && legacy.TryParse(out long v)
+                        ? Math.Max(v, item.View)
+                        : item.View;
                 await _database.HashSetAsync(CacheKeys.PostViews, item.Id, seed, When.NotExists);
                 result[item.Id] = seed;
             }
