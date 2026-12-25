@@ -30,7 +30,7 @@ namespace blog.Services
             var filterSHA = PageHelper.ComputeFilterHash(queryDto);
 
             return await repository
-                .GetFlowListAsQueryable(queryDto.FlowName)
+                .GetFlowListAsQueryable(queryDto.FlowName, queryDto.Sort)
                 .ProjectTo<FlowList>(mapper.ConfigurationProvider)
                 .ToPageResponseDtoWithCache(
                     queryDto.PageIndex,
@@ -61,6 +61,42 @@ namespace blog.Services
             entity.CreateUser = userId;
             context.Flows.Add(entity);
             await context.SaveChangesAsync(ct);
+        }
+
+        public async Task UpdateFlowAsync(int id, CreateFlowDto dto, CancellationToken ct = default)
+        {
+            var entity =
+                await context.Flows.FirstOrDefaultAsync(x => x.Id == id, ct)
+                ?? throw new KeyNotFoundException("找不到對應的流程主檔");
+            entity.Name = dto.FlowName.Trim();
+            entity.Description = dto.Description?.Trim();
+            entity.UpdateDate = DateTime.UtcNow;
+            entity.UpdateUser = await jwtInfoHelper.GetUserIdForJwt();
+            await context.SaveChangesAsync(ct);
+        }
+
+        /// <summary>
+        /// 把指定版本設為啟用，同一個流程的其他版本一律停用。
+        /// </summary>
+        /// <returns>該流程所有版本的 Id，供呼叫端清快取</returns>
+        public async Task<List<int>> ActivateFlowVersionAsync(
+            int versionId,
+            CancellationToken ct = default
+        )
+        {
+            var flow =
+                await context
+                    .Flows.Include(x => x.FlowVersion)
+                    .FirstOrDefaultAsync(x => x.FlowVersion.Any(v => v.Id == versionId), ct)
+                ?? throw new KeyNotFoundException("找不到對應的流程版本");
+
+            foreach (var version in flow.FlowVersion)
+                version.IsActive = version.Id == versionId;
+            flow.UpdateDate = DateTime.UtcNow;
+            flow.UpdateUser = await jwtInfoHelper.GetUserIdForJwt();
+            await context.SaveChangesAsync(ct);
+
+            return [.. flow.FlowVersion.Select(x => x.Id)];
         }
 
         public async Task AddFlowDetailAsync(
@@ -129,6 +165,8 @@ namespace blog.Services
                     ],
                 };
                 context.FlowVersions.Add(flowVersion);
+                entity.UpdateDate = currentTime;
+                entity.UpdateUser = userId;
                 await context.SaveChangesAsync(ct);
 
                 var flowEdges = responseDto.Edges.Select(x => new FlowEdge

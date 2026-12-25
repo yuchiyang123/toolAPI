@@ -47,6 +47,26 @@ namespace blog.Controllers
             return Ok();
         }
 
+        [HttpPut("{id}")]
+        [Authorize]
+        public async Task<IActionResult> UpdateFlowAsync(int id, [FromBody] CreateFlowDto dto)
+        {
+            await flowService.UpdateFlowAsync(id, dto);
+            await cacheService.InvalidateFlowListAsync();
+            return Ok();
+        }
+
+        [HttpPut("detail/{versionId}/active")]
+        [Authorize]
+        public async Task<IActionResult> ActivateFlowVersionAsync(int versionId)
+        {
+            var versionIds = await flowService.ActivateFlowVersionAsync(versionId);
+            await cacheService.InvalidateFlowListAsync();
+            foreach (var id in versionIds)
+                await cacheService.InvalidateFlowDetailAsync(id);
+            return Ok();
+        }
+
         [HttpDelete("{id}")]
         [Authorize]
         public async Task<IActionResult> DeleteFlow(int id)

@@ -1,4 +1,5 @@
-﻿using blog.Dtos.Page;
+﻿using System.ComponentModel.DataAnnotations;
+using blog.Dtos.Page;
 
 namespace blog.Dtos.Flow
 {
@@ -93,13 +94,29 @@ namespace blog.Dtos.Flow
         public Action? Action { get; set; }
     }
 
+    public enum FlowListSort
+    {
+        /// <summary>最近更新在前（預設）</summary>
+        Updated,
+
+        /// <summary>最新建立在前</summary>
+        Created,
+
+        /// <summary>依名稱</summary>
+        Name,
+    }
+
     public class FlowListQueryDto : PageDto
     {
         public string? FlowName { get; set; }
+
+        [EnumDataType(typeof(FlowListSort))]
+        public FlowListSort Sort { get; set; } = FlowListSort.Updated;
     }
 
     public class CreateFlowDto
     {
+        [Required]
         public required string FlowName { get; set; }
         public string? Description { get; set; }
     }

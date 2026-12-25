@@ -12,7 +12,10 @@ namespace blog.Repository
             return context.Flows.AsQueryable();
         }
 
-        public IQueryable<Flow> GetFlowListAsQueryable(string? keyword)
+        public IQueryable<Flow> GetFlowListAsQueryable(
+            string? keyword,
+            FlowListSort sort = FlowListSort.Updated
+        )
         {
             var query = context
                 .Flows.Include(x => x.FlowVersion)
@@ -27,7 +30,15 @@ namespace blog.Repository
                     || (x.Description != null && x.Description.Contains(keyword))
                 );
             }
-            return query;
+            // 一定要有唯一的次要排序，否則同值的列在分頁之間會重複或漏掉
+            return sort switch
+            {
+                FlowListSort.Created => query
+                    .OrderByDescending(x => x.CreateDate)
+                    .ThenByDescending(x => x.Id),
+                FlowListSort.Name => query.OrderBy(x => x.Name).ThenBy(x => x.Id),
+                _ => query.OrderByDescending(x => x.UpdateDate).ThenByDescending(x => x.Id),
+            };
         }
 
         public IQueryable<FlowVersion> GetFlowDetailAsQueryable()

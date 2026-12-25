@@ -14,7 +14,10 @@ namespace blog.Common.Profiles
             CreateMap<Flow, FlowList>()
                 .ForMember(dest => dest.UpdateUserData, opt => opt.MapFrom(src => src.UpdateUsers))
                 .ForMember(dest => dest.CreateUserData, opt => opt.MapFrom(src => src.CreateUsers))
-                .ForMember(dest => dest.FlowVersionList, opt => opt.MapFrom(src => src.FlowVersion))
+                .ForMember(
+                    dest => dest.FlowVersionList,
+                    opt => opt.MapFrom(src => src.FlowVersion.OrderByDescending(x => x.Id))
+                )
                 .ForMember(dest => dest.FlowName, opt => opt.MapFrom(src => src.Name))
                 .ForMember(
                     dest => dest.FlowActionVersion,

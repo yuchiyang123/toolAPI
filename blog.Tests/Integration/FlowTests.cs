@@ -49,6 +49,118 @@ public class FlowTests : IntegrationTestBase
         Assert.Equal("seed flow", Assert.Single(page.Items).FlowName);
     }
 
+    private async Task<List<FlowList>> ListAsync(string query = "") =>
+        (
+            await ReadJson<PageResponseDto<FlowList>>(
+                await Client.GetAsync($"/api/Flow/list?pageIndex=1&pageSize=10{query}")
+            )
+        ).Items.ToList();
+
+    [Fact]
+    public async Task List_Sort_OrdersByUpdatedCreatedOrName()
+    {
+        RunInScope(ctx =>
+        {
+            var day = new DateTime(2026, 1, 1);
+            ctx.Flows.RemoveRange(ctx.Flows);
+            foreach (
+                var (name, created, updated) in new[] { ("b", 1, 9), ("c", 3, 5), ("a", 2, 7) }
+            )
+                ctx.Flows.Add(
+                    new blog.Entities.Flows.Flow
+                    {
+                        Name = name,
+                        CreateDate = day.AddDays(created),
+                        UpdateDate = day.AddDays(updated),
+                        CreateUser = SeedUserId,
+                        UpdateUser = SeedUserId,
+                    }
+                );
+            return ctx.SaveChanges();
+        });
+
+        async Task<string> Names(string query) =>
+            string.Concat((await ListAsync(query)).Select(f => f.FlowName));
+        Assert.Equal("bac", await Names(""));
+        Assert.Equal("bac", await Names("&sort=updated"));
+        Assert.Equal("cab", await Names("&sort=created"));
+        Assert.Equal("abc", await Names("&sort=name"));
+
+        foreach (var bad in new[] { "bogus", "99" })
+        {
+            var res = await Client.GetAsync($"/api/Flow/list?pageIndex=1&pageSize=10&sort={bad}");
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Update_RenamesFlowAndRefreshesTheCachedList()
+    {
+        var before = Assert.Single(await ListAsync());
+
+        var res = await AuthClient.PutAsJsonAsync(
+            $"/api/Flow/{SeedFlowId}",
+            new { flowName = "  renamed ", description = "new text" }
+        );
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var after = Assert.Single(await ListAsync());
+        Assert.Equal("renamed", after.FlowName);
+        Assert.Equal("new text", after.Description);
+        Assert.True(after.UpdateDate >= before.UpdateDate);
+        Assert.Equal(before.CreateDate, after.CreateDate);
+        Assert.Single(after.FlowVersionList);
+    }
+
+    [Fact]
+    public async Task Update_RejectsAnonymousBlankNameAndUnknownFlow()
+    {
+        var url = $"/api/Flow/{SeedFlowId}";
+        var anonymous = await Client.PutAsJsonAsync(url, new { flowName = "x" });
+        var blank = await AuthClient.PutAsJsonAsync(url, new { flowName = "  " });
+        var unknown = await AuthClient.PutAsJsonAsync("/api/Flow/999999", new { flowName = "x" });
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, blank.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal("seed flow", Assert.Single(await ListAsync()).FlowName);
+    }
+
+    [Fact]
+    public async Task Activate_SwitchesTheActiveVersion()
+    {
+        var save = await AuthClient.PostAsJsonAsync(
+            "/api/Flow/detail",
+            TwoNodeGraph(SeedFlowId, "v2", Guid.NewGuid(), Guid.NewGuid(), 0)
+        );
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var flow = Assert.Single(await ListAsync());
+        Assert.Equal("v2", flow.FlowActionVersion);
+        Assert.Equal(["v2", "v1"], flow.FlowVersionList.Select(v => v.FlowVersion));
+        var v1 = flow.FlowVersionList.Single(v => v.FlowVersion == "v1").VersionId;
+        var v2 = flow.FlowVersionList.Single(v => v.FlowVersion == "v2").VersionId;
+        // 先讀一次讓詳情進快取，切換後不能還拿到舊的啟用狀態
+        await Client.GetAsync($"/api/Flow/{v1}");
+        await Client.GetAsync($"/api/Flow/{v2}");
+
+        var url = $"/api/Flow/detail/{v1}/active";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Client.PutAsync(url, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await AuthClient.PutAsync(url, null)).StatusCode);
+
+        flow = Assert.Single(await ListAsync());
+        Assert.Equal("v1", flow.FlowActionVersion);
+        Assert.Equal(v1, Assert.Single(flow.FlowVersionList, v => v.IsActive).VersionId);
+        foreach (var (id, active) in new[] { (v1, true), (v2, false) })
+        {
+            var dto = await ReadJson<FlowDetailResponseDto>(
+                await Client.GetAsync($"/api/Flow/{id}")
+            );
+            Assert.Equal(active, dto.IsActive);
+        }
+
+        var unknown = await AuthClient.PutAsync("/api/Flow/detail/999999/active", null);
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+    }
+
     [Fact]
     public async Task Dropdown_ReturnsSeedFlow()
     {
@@ -203,7 +315,13 @@ public class FlowTests : IntegrationTestBase
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
     }
 
-    private static object TwoNodeGraph(int flowId, string version, Guid start, Guid end, object x) =>
+    private static object TwoNodeGraph(
+        int flowId,
+        string version,
+        Guid start,
+        Guid end,
+        object x
+    ) =>
         new
         {
             flowId,
