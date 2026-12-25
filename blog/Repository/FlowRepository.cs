@@ -12,16 +12,20 @@ namespace blog.Repository
             return context.Flows.AsQueryable();
         }
 
-        public IQueryable<Flow> GetFlowListAsQueryable(string? stageName)
+        public IQueryable<Flow> GetFlowListAsQueryable(string? keyword)
         {
             var query = context
                 .Flows.Include(x => x.FlowVersion)
                 .Include(x => x.CreateUsers)
                 .Include(x => x.UpdateUsers)
                 .AsQueryable();
-            if (!string.IsNullOrEmpty(stageName))
+            keyword = keyword?.Trim();
+            if (!string.IsNullOrEmpty(keyword))
             {
-                query = query.Where(x => x.Name == stageName);
+                query = query.Where(x =>
+                    x.Name.Contains(keyword)
+                    || (x.Description != null && x.Description.Contains(keyword))
+                );
             }
             return query;
         }

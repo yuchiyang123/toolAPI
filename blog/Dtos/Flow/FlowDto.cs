@@ -74,8 +74,8 @@ namespace blog.Dtos.Flow
         public Guid Id { get; set; }
         public required string StageName { get; set; }
         public int Type { get; set; }
-        public int PositionX { get; set; }
-        public int PositionY { get; set; }
+        public double PositionX { get; set; }
+        public double PositionY { get; set; }
         public List<FlowRuleDto> Rules { get; set; } = [];
     }
 

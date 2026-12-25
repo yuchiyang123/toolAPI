@@ -74,6 +74,18 @@ namespace blog.Services
                     .Flows.Include(x => x.FlowVersion)
                     .FirstOrDefaultAsync(x => x.Id == responseDto.FlowId, ct)
                 ?? throw new KeyNotFoundException("找不到對應的流程主檔");
+            // 節點 ID 是主鍵。前端編輯既有版本時會把原本的 ID 原樣送回，
+            // 直接沿用會和舊版本的節點撞主鍵，所以每次存檔都換成新的 ID，連線再照對應表改寫。
+            if (responseDto.Nodes.GroupBy(x => x.Id).Any(g => g.Count() > 1))
+                throw new ArgumentException("節點 ID 重複");
+            var nodeIds = responseDto.Nodes.ToDictionary(x => x.Id, _ => Guid.NewGuid());
+            if (
+                responseDto.Edges.Any(x =>
+                    !nodeIds.ContainsKey(x.SourceNodeId) || !nodeIds.ContainsKey(x.TargetNodeId)
+                )
+            )
+                throw new ArgumentException("連線指向不存在的節點");
+
             var userId = await jwtInfoHelper.GetUserIdForJwt();
             using var transaction = await context.Database.BeginTransactionAsync(ct);
             try
@@ -95,11 +107,11 @@ namespace blog.Services
                     [
                         .. responseDto.Nodes.Select(x => new FlowNode
                         {
-                            Id = x.Id,
+                            Id = nodeIds[x.Id],
                             StageName = x.StageName,
                             Type = x.Type,
-                            PositionX = x.PositionX,
-                            PositionY = x.PositionY,
+                            PositionX = ToStoredPosition(x.PositionX),
+                            PositionY = ToStoredPosition(x.PositionY),
                             UpdateDate = currentTime,
                             CreateDate = currentTime,
                             UpdateUser = userId,
@@ -122,8 +134,8 @@ namespace blog.Services
                 var flowEdges = responseDto.Edges.Select(x => new FlowEdge
                 {
                     FlowVersionId = flowVersion.Id,
-                    SourceNodeId = x.SourceNodeId,
-                    TargetNodeId = x.TargetNodeId,
+                    SourceNodeId = nodeIds[x.SourceNodeId],
+                    TargetNodeId = nodeIds[x.TargetNodeId],
                     DataJson = JsonSerializer.Serialize(x.Condition),
                     UpdateDate = currentTime,
                     CreateDate = currentTime,
@@ -142,6 +154,10 @@ namespace blog.Services
                 throw;
             }
         }
+
+        // 畫布縮放後拖曳出來的座標會帶小數，資料表存整數。
+        private static int ToStoredPosition(double value) =>
+            (int)Math.Round(Math.Clamp(value, -1_000_000d, 1_000_000d));
 
         public async Task DeleteFlow(int id, CancellationToken ct = default)
         {
