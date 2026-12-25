@@ -59,6 +59,7 @@ namespace blog.Services
             var entity = mapper.Map<Flow>(createFlow);
             entity.UpdateUser = userId;
             entity.CreateUser = userId;
+            entity.UpdateDate = entity.CreateDate = DateTime.UtcNow;
             context.Flows.Add(entity);
             await context.SaveChangesAsync(ct);
         }

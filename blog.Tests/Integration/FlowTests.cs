@@ -112,6 +112,33 @@ public class FlowTests : IntegrationTestBase
         Assert.Single(after.FlowVersionList);
     }
 
+    // 沒有 Z 的話瀏覽器會把 UTC 當成當地時間，在台灣就差 8 小時。
+    [Fact]
+    public async Task Dates_AreReturnedAsUtc()
+    {
+        var create = await AuthClient.PostAsJsonAsync("/api/Flow", new { flowName = "fresh" });
+        Assert.Equal(HttpStatusCode.OK, create.StatusCode);
+
+        // 第二次會從快取回來，兩條路徑都要帶時區
+        for (var i = 0; i < 2; i++)
+        {
+            var json = await Client.GetStringAsync("/api/Flow/list?pageIndex=1&pageSize=10");
+            var dates = System.Text.RegularExpressions.Regex.Matches(
+                json,
+                "\"(?:update|create)Date\":\"([^\"]+)\""
+            );
+            Assert.Equal(6, dates.Count);
+            Assert.All(dates, m => Assert.EndsWith("Z", m.Groups[1].Value));
+        }
+
+        var fresh = (await ListAsync()).Single(f => f.FlowName == "fresh");
+        Assert.InRange(
+            fresh.CreateDate,
+            DateTime.UtcNow.AddMinutes(-2),
+            DateTime.UtcNow.AddMinutes(1)
+        );
+    }
+
     [Fact]
     public async Task Update_RejectsAnonymousBlankNameAndUnknownFlow()
     {

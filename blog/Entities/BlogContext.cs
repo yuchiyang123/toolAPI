@@ -5,6 +5,7 @@ using blog.Entities.Judge;
 using blog.Entities.Recipes;
 using blog.Entities.User;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace blog.Entities
 {
@@ -331,6 +332,11 @@ namespace blog.Entities
             #endregion
 
             #region 流程
+            // datetime2 不帶時區，讀出來要標明是 UTC，JSON 才會帶 Z、瀏覽器才會換成當地時間
+            var utcDate = new ValueConverter<DateTime, DateTime>(
+                v => v,
+                v => DateTime.SpecifyKind(v, DateTimeKind.Utc)
+            );
             builder.Entity<Flow>(entity =>
             {
                 entity.HasKey(e => e.Id);
@@ -350,8 +356,14 @@ namespace blog.Entities
                     .HasForeignKey(e => e.CreateUser)
                     .HasPrincipalKey(e => e.Id)
                     .OnDelete(DeleteBehavior.NoAction);
-                entity.Property(x => x.CreateDate).HasDefaultValueSql("GETDATE()");
-                entity.Property(x => x.UpdateDate).HasDefaultValueSql("GETDATE()");
+                entity
+                    .Property(x => x.CreateDate)
+                    .HasDefaultValueSql("GETDATE()")
+                    .HasConversion(utcDate);
+                entity
+                    .Property(x => x.UpdateDate)
+                    .HasDefaultValueSql("GETDATE()")
+                    .HasConversion(utcDate);
             });
 
             builder.Entity<FlowVersion>(entity =>
@@ -377,8 +389,14 @@ namespace blog.Entities
                     .HasForeignKey(e => e.CreateUser)
                     .HasPrincipalKey(e => e.Id)
                     .OnDelete(DeleteBehavior.NoAction);
-                entity.Property(x => x.CreateDate).HasDefaultValueSql("GETDATE()");
-                entity.Property(x => x.UpdateDate).HasDefaultValueSql("GETDATE()");
+                entity
+                    .Property(x => x.CreateDate)
+                    .HasDefaultValueSql("GETDATE()")
+                    .HasConversion(utcDate);
+                entity
+                    .Property(x => x.UpdateDate)
+                    .HasDefaultValueSql("GETDATE()")
+                    .HasConversion(utcDate);
             });
 
             builder.Entity<FlowNode>(entity =>
